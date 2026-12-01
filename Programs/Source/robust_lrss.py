@@ -12,7 +12,7 @@ from Compiler.compilerLib import Compiler # only used for testing
 
 # we assume these modules reside in Programs/Source/
 from lrss import lr_share
-from utils import get_random_sgf2n, get_random_sgf2n_pair, mac, mac_expanded, obliv_interpolation_weights
+from utils import get_random_sgf2n_pair, mac, mac_expanded, obliv_interpolation_weights
 
 
 def get_mac_repetitions(threshold, message_length, mu, secpar):
@@ -118,8 +118,8 @@ def robust_lr_rec(
     which are used directly in the MAC dot product.
     Reconstruct using the owners' shares accepted by a strict majority of verifiers.
 
-    Each owner's worker reveals masked MAC differences and computes a public
-    strict-majority validity bit.
+    MAC matches and strict-majority validity bits stay secret through
+    interpolation.
     '''
 
     # Validate before creating tapes; zip must never hide missing components.
@@ -142,7 +142,6 @@ def robust_lr_rec(
                 raise ValueError(f"each MAC key must have {key_length} blocks")
 
     start_timer(121)
-    n = len(shares) 
     lr_shares = [s[0] for s in shares]
     pairs = list(product(range(n), repeat=2))
     # MemValue shares scalar or SIMD values between MP-SPDZ threads.
@@ -155,29 +154,25 @@ def robust_lr_rec(
     mac_messages = [[MemValue(x) for x in _parse_mac_message(share)] for share in lr_shares]
     stop_timer(121)
 
-    # One public acceptance bit per verifier/owner, after all zero checks.
     start_timer(122)
-    mac_verifies = [[MemValue(cgf2n(0, size=size)) for owner in range(n)]
-                    for verifier in range(n)]
-    valid_coords = [MemValue(cgf2n(0, size=size)) for owner in range(n)]
+    majority = n // 2 + 1
+    valid_coords = [MemValue(sgf2n(0, size=size)) for _ in range(n)]
 
     def is_valid_coord(owner):
         message = [x.read() for x in mac_messages[owner]]
+        # at_least[k] tracks whether at least k verifiers accepted in each lane.
+        at_least = [1] + [0] * majority
         for verifier in range(n):
             accepted = 1
             for repetition in range(c):
                 key = tuple(k.read() for k in keys[verifier, owner][repetition])
                 tag = tags[verifier, owner][repetition].read()
-                r = get_random_sgf2n(size=size)
-                masked_difference = (compute_mac(key, message) - tag) * r
-                # Equality yields a public regint bit in each SIMD lane.
-                accepted = accepted * (masked_difference.reveal() == 0)
-            mac_verifies[verifier][owner].write(cgf2n(accepted, size=size))
-        column = [mac_verifies[verifier][owner].read() for verifier in range(n)]
-        frequency = sum(entry == 1 for entry in column)
-        valid_coords[owner].write(cgf2n(frequency >= n // 2 + 1, size=size))
+                accepted = accepted * tag.equal(compute_mac(key, message))
+            at_least = [1] + [accepted.if_else(previous, current)
+                              for previous, current in zip(at_least, at_least[1:])]
+        valid_coords[owner].write(at_least[majority])
 
-    # Each tape writes its owner's column and strict-majority validity bit.
+    # Each tape writes its owner's strict-majority validity bit.
     threads = [MPCThread(is_valid_coord, 'is_valid_coord', args=[owner], single_thread=True)
                for owner in range(n)]
     for thread in threads:
