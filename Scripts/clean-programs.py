@@ -13,8 +13,7 @@ import argparse
 import subprocess
 from pathlib import Path
 
-# assumes we are running from MP-SPDZ/Scripts/
-SOURCE_DIR = Path("../MP-SPDZ/Programs/Source")
+SOURCE_DIR = Path(__file__).resolve().parents[1] / "Programs" / "Source"
 
 # Paths are relative to SOURCE_DIR.
 # Please keep in alphabetical order
@@ -51,6 +50,7 @@ ALLOWED_FILES = {
     "shamir_pss.py",
     "share_io.py",
     "tkdf.py",
+    "tutorial.mpc",
     "utils.py",
 }
 
