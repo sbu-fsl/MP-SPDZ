@@ -9,7 +9,7 @@ from Compiler.compilerLib import Compiler
 
 from lrss import get_source_length
 from share_io import read_blocks, write_shares_to_socket
-from robust_lrss import robust_lr_rec, robust_lr_share, get_mac_repetitions
+from robust_lrss import get_mac_repetitions, mac_pairs, mac_peers, robust_lr_rec, robust_lr_share
 
 usage = "usage: %prog [options] [args]"
 compiler = Compiler(usage=usage)
@@ -57,13 +57,15 @@ def robust_lrpss():
     old_shares = []
     base_share_length = 2 * source_length + n + 1
     c = get_mac_repetitions(t, base_share_length, mu, secpar)
+    pairs = mac_pairs(mac_peers(n))
+    peer_count = n - 1
+    keys_per_share = peer_count * c
     key_length = base_share_length + 1
-    keys_end = base_share_length + n * c * key_length
-    tags_end = keys_end + n * c
-    key_count = n * n * c
-    new_key_blocks = [0] * (2 * key_count)
+    keys_end = base_share_length + keys_per_share * key_length
+    tags_end = keys_end + keys_per_share
+    new_key_blocks = [0] * (2 * len(pairs) * c)
     new_keys_end = tags_end + len(new_key_blocks)
-    output_length = base_share_length + 3 * n * c
+    output_length = base_share_length + 3 * keys_per_share
     output_masks = []
     for i in range(n):
         blocks = read_blocks(i, new_keys_end + output_length, size)
@@ -84,11 +86,10 @@ def robust_lrpss():
                 ),
                 [
                     [tuple(mac_key_blocks[j:j + key_length])
-                     for j in range(owner * c * key_length, (owner + 1) * c * key_length, key_length)]
-                    for owner in range(n)
+                     for j in range(slot * c * key_length, (slot + 1) * c * key_length, key_length)]
+                    for slot in range(peer_count)
                 ],
-                [tag_blocks[verifier * c:(verifier + 1) * c]
-                 for verifier in range(n)],
+                [tag_blocks[slot * c:(slot + 1) * c] for slot in range(peer_count)],
             )
         )
     stop_timer(11)
@@ -97,8 +98,8 @@ def robust_lrpss():
     stop_timer(12)
     start_timer(13)
     key_blocks = iter(new_key_blocks)
-    new_keys = {(verifier, owner): [(next(key_blocks), next(key_blocks)) for _ in range(c)]
-                for verifier in range(n) for owner in range(n)}
+    new_keys = {pair: [(next(key_blocks), next(key_blocks)) for _ in range(c)]
+                for pair in pairs}
     new_shares = robust_lr_share(secret, t, n, mu, secpar, size=size, mac_keys=new_keys)
     stop_timer(13)
 
