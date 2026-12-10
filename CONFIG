@@ -142,6 +142,10 @@ endif
 ifeq ($(OS), Darwin)
 # for boost with OpenSSL 3
 CFLAGS += -Wno-error=deprecated-declarations
+# Homebrew's GMP headers use deprecated literal operator declarations.
+ifeq ($(shell $(CXX) -Werror -Wdeprecated-literal-operator -x c++ -fsyntax-only /dev/null >/dev/null 2>&1 && echo yes),yes)
+CFLAGS += -Wno-deprecated-literal-operator
+endif
 ifeq ($(USE_NTL),1)
 CFLAGS += -Wno-error=unused-parameter -Wno-error=deprecated-copy
 endif
