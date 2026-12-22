@@ -116,11 +116,23 @@ def robust_lr_share(
         for party in range(n)
     ]
 
+
+def _private_quorum(approvals, quorum):
+    """Test a quorum of secret approval bits in each SIMD lane."""
+    # at_least[k] tracks whether at least k verifiers accepted so far.
+    at_least = [1] + [0] * quorum
+    for accepted in approvals:
+        at_least = [1] + [accepted.if_else(previous, current)
+                          for previous, current in zip(at_least, at_least[1:])]
+    return at_least[quorum]
+
+
 def robust_lr_rec(
         shares: list[tuple],
         size: int=1,
         *,
         expanded_keys: bool = False,
+        reveal_masked_mac_diffs: bool = False,
 ) -> sgf2n:
     '''
     Reconstruct from at least two robust shares in original party order.
@@ -130,7 +142,8 @@ def robust_lr_rec(
     which are used directly in the MAC dot product.
     An owner needs acceptance from at least floor(n/2) other parties.
 
-    MAC matches and owner validity bits stay secret through interpolation.
+    By default MAC matches and owner validity bits stay secret through
+    interpolation. Revealing masked differences makes both public.
     '''
 
     # Validate before creating tapes; zip must never hide missing components.
@@ -170,21 +183,32 @@ def robust_lr_rec(
     # With an honest majority, an honest owner has at least this many honest
     # peers; a corrupt owner has fewer than this many corrupt peers.
     quorum = n // 2
-    valid_coords = [MemValue(sgf2n(0, size=size)) for _ in range(n)]
+    validity_type = cgf2n if reveal_masked_mac_diffs else sgf2n
+    valid_coords = [MemValue(validity_type(0, size=size)) for _ in range(n)]
 
     def is_valid_coord(owner):
         message = [x.read() for x in mac_messages[owner]]
-        # at_least[k] tracks whether at least k verifiers accepted in each lane.
-        at_least = [1] + [0] * quorum
+        approvals = []
         for verifier in peers[owner]:
             accepted = 1
             for repetition in range(c):
                 key = tuple(k.read() for k in keys[verifier, owner][repetition])
                 tag = tags[verifier, owner][repetition].read()
-                accepted = accepted * tag.equal(compute_mac(key, message))
-            at_least = [1] + [accepted.if_else(previous, current)
-                              for previous, current in zip(at_least, at_least[1:])]
-        valid_coords[owner].write(at_least[quorum])
+                expected = compute_mac(key, message)
+                if reveal_masked_mac_diffs:
+                    # A fresh nonzero mask per component and lane preserves zero exactly.
+                    mask, _ = sgf2n.get_random_inverse(size=size)
+                    matches = ((expected - tag) * mask).reveal() == 0
+                else:
+                    matches = tag.equal(expected)
+                accepted = accepted * matches
+            approvals.append(accepted)
+        if reveal_masked_mac_diffs:
+            # Public equality returns regint bits, so this sum counts approvals.
+            valid = cgf2n(sum(approvals) >= quorum, size=size)
+        else:
+            valid = _private_quorum(approvals, quorum)
+        valid_coords[owner].write(valid)
 
     # Each tape writes its owner's validity bit.
     threads = [MPCThread(is_valid_coord, 'is_valid_coord', args=[owner], single_thread=True)
@@ -345,14 +369,13 @@ if __name__ == "__main__":
                     for repetition, key in enumerate(owner_keys)
                 ])
             shares[owner] = (share, keys, tags)
-        rec_msg = robust_lr_rec(shares, size=size)
-        error_pattern = (rec_msg - msg).reveal()
-        @if_e(error_pattern != cgf2n(0))
-        def _():
-            print_ln("❌ TEST 5 FAILED\nreconstructed message=%s\nexpected message=%s", rec_msg.reveal(), msg.reveal())
-        @else_
-        def _():
-            print_ln("✅ TEST 5 PASSED")
+        for reveal in (False, True):
+            rec_msg = robust_lr_rec(shares, size=size, reveal_masked_mac_diffs=reveal)
+            error_pattern = (rec_msg - msg).reveal()
+            for lane in range(size):
+                runtime_error_if(error_pattern[lane] != 0,
+                                 f'Peer quorum failed in lane {lane} (reveal={reveal})')
+        print_ln("✅ TEST 5 PASSED")
 
         print_ln("-----TEST 7: SINGLE COMPONENT CORRUPTION, SCALAR-----")
         msg_scalar = sgf2n(42)
@@ -372,9 +395,10 @@ if __name__ == "__main__":
                 for verifier in peers[0]
             ]
             corrupted_shares[0] = (share, keys, tags)
-            result = robust_lr_rec(corrupted_shares)
-            runtime_error_if((result - msg_scalar).reveal() != 0,
-                             'Single component corruption was accepted')
+            for reveal in (False, True):
+                result = robust_lr_rec(corrupted_shares, reveal_masked_mac_diffs=reveal)
+                runtime_error_if((result - msg_scalar).reveal() != 0,
+                                 f'Single component corruption was accepted (reveal={reveal})')
         print_ln("TEST 7 PASSED")
 
         print_ln("-----TEST 6: PUBLIC ZERO CHECK, UPPER FIELD BITS-----")

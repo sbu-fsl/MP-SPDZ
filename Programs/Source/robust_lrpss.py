@@ -18,6 +18,10 @@ compiler.parser.add_option("--num-parties", dest="n")
 compiler.parser.add_option("--mu", dest="mu")
 compiler.parser.add_option("--secpar", dest="secpar")
 compiler.parser.add_option("--size", dest="size") # parallelization parameter
+compiler.parser.add_option(
+    "--reveal-masked-mac-diffs", action="store_true", default=False,
+    help="Open freshly masked MAC differences and count peer approvals publicly",
+)
 compiler.parse_args()
 if not compiler.options.t:
     compiler.parser.error("--threshold required")
@@ -94,7 +98,10 @@ def robust_lrpss():
         )
     stop_timer(11)
     start_timer(12)
-    secret = robust_lr_rec(old_shares, size=size, expanded_keys=True)
+    secret = robust_lr_rec(
+        old_shares, size=size, expanded_keys=True,
+        reveal_masked_mac_diffs=opt.reveal_masked_mac_diffs,
+    )
     stop_timer(12)
     start_timer(13)
     key_blocks = iter(new_key_blocks)
